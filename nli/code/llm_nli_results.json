@@ -1,0 +1,49 @@
+{
+  "model": "llama3.2",
+  "n_examples": 200,
+  "bowman_reference_acc": 0.775,
+  "results": {
+    "direct": {
+      "accuracy": 0.55,
+      "correct": 110,
+      "total": 200,
+      "unparseable": 0,
+      "unparseable_pct": 0.0,
+      "per_class": {
+        "entailment": [
+          0.6060606060606061,
+          66
+        ],
+        "neutral": [
+          0.0,
+          64
+        ],
+        "contradiction": [
+          1.0,
+          70
+        ]
+      }
+    },
+    "fewshot": {
+      "accuracy": 0.52,
+      "correct": 104,
+      "total": 200,
+      "unparseable": 0,
+      "unparseable_pct": 0.0,
+      "per_class": {
+        "entailment": [
+          0.5151515151515151,
+          66
+        ],
+        "neutral": [
+          0.046875,
+          64
+        ],
+        "contradiction": [
+          0.9571428571428572,
+          70
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,6 @@
+nli/code/data/
+.venv/
+__pycache__/
+*.pt
+*.bin
+*.ckpt
