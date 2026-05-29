@@ -27,6 +27,7 @@ import json
 import os
 import time
 import numpy as np
+import torch
 from pathlib import Path
 
 # ── Argument parsing ──────────────────────────────────────────────────────────
@@ -136,10 +137,100 @@ def compute_metrics(eval_pred):
     }
 
 
+# ── LLaMA MLP activation capture ──────────────────────────────────────────────
+
+class MLPActivationRecorder:
+    """Collects the first N final-token MLP activations during eval/inference."""
+
+    def __init__(self, n_neurons=20):
+        self.n_neurons = n_neurons
+        self.batches = []
+
+    def hook(self, module, inputs, output):
+        # The final transformer block MLP is selected because it is the last
+        # feed-forward transformation before the classifier consumes the LLaMA
+        # sequence representation. This keeps the analysis on MLP units, not
+        # attention heads, and makes it close to the classification decision.
+        hidden = output[0] if isinstance(output, tuple) else output
+
+        # For sequence classification, the final token carries the composed
+        # premise+hypothesis representation used by decoder-only LLaMA models.
+        # We store only output[:, -1, :] and only the first 20 neurons to keep
+        # the activation file small and MPS-friendly.
+        final_token = hidden[:, -1, :self.n_neurons]
+        self.batches.append(final_token.detach().float().cpu())
+
+    def tensor(self):
+        if not self.batches:
+            return None
+        return torch.cat(self.batches, dim=0)
+
+
+def get_final_mlp_layer(model):
+    """
+    Return the last LLaMA MLP layer.
+
+    LoRA remains compatible with this analysis because PEFT inserts small
+    trainable adapter weights into the base model modules; forward hooks still
+    observe the actual post-LoRA activations produced by the wrapped model.
+    """
+    try:
+        return model.model.layers[-1].mlp
+    except AttributeError:
+        # PEFT wraps the sequence classifier, so the required LLaMA path lives
+        # one level deeper after get_peft_model(...).
+        return model.base_model.model.model.layers[-1].mlp
+
+
+def save_llama_compositional_explanations(
+    activations,
+    examples,
+    pred_labels,
+    output_path,
+    n_neurons=20,
+    top_k=5,
+):
+    """
+    Minimal LLM adaptation of the Task 2/4 explanation idea.
+
+    The LSTM pipeline explains hidden units against hand-built token/sentence
+    features. Here each LLaMA MLP neuron is summarized by the SNLI examples
+    that activate it most strongly, plus its mean activation over the eval set.
+    """
+    n_units = min(n_neurons, activations.shape[1])
+    records = []
+
+    for neuron_idx in range(n_units):
+        neuron_acts = activations[:, neuron_idx]
+        k = min(top_k, neuron_acts.shape[0])
+        top_values, top_indices = torch.topk(neuron_acts, k=k)
+
+        top_examples = []
+        for value, example_idx in zip(top_values.tolist(), top_indices.tolist()):
+            ex = examples[example_idx]
+            top_examples.append({
+                "activation": float(value),
+                "premise": ex["premise"],
+                "hypothesis": ex["hypothesis"],
+                "gold_label": ID2LABEL[ex["label"]],
+                "predicted_label": ID2LABEL[int(pred_labels[example_idx])],
+            })
+
+        records.append({
+            "neuron_index": neuron_idx,
+            "average_activation": float(neuron_acts.mean().item()),
+            "top_activating_examples": top_examples,
+        })
+
+    with open(output_path, "w") as f:
+        json.dump(records, f, indent=2)
+
+    return records
+
+
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 def main(args):
-    import torch
     from transformers import (
         AutoTokenizer,
         AutoModelForSequenceClassification,
@@ -267,7 +358,38 @@ def main(args):
     full_dev = load_snli_jsonl(args.data_path, "dev")
     full_dev_ds = make_hf_dataset(full_dev, tokenizer, args.max_length)
 
-    results = trainer.evaluate(eval_dataset=full_dev_ds)
+    activation_recorder = MLPActivationRecorder(n_neurons=20)
+    final_mlp = get_final_mlp_layer(model)
+    hook_handle = final_mlp.register_forward_hook(activation_recorder.hook)
+    try:
+        pred_output = trainer.predict(full_dev_ds, metric_key_prefix="eval")
+    finally:
+        hook_handle.remove()
+
+    results = pred_output.metrics
+    logits = pred_output.predictions
+    if isinstance(logits, tuple):
+        logits = logits[0]
+    pred_labels = np.argmax(logits, axis=-1)
+
+    mlp_activations = activation_recorder.tensor()
+    if mlp_activations is None:
+        raise RuntimeError("No MLP activations were captured during evaluation.")
+
+    activations_path = Path(args.output_dir) / "mlp_activations.pt"
+    torch.save(mlp_activations, activations_path)
+    print(f"MLP activations saved to: {activations_path}")
+
+    explanations_path = Path(args.output_dir) / "llama_compositional_explanations.json"
+    explanation_records = save_llama_compositional_explanations(
+        mlp_activations,
+        full_dev,
+        pred_labels,
+        explanations_path,
+        n_neurons=20,
+    )
+    print(f"LLM compositional explanations saved to: {explanations_path}")
+
     llama_acc = results["eval_accuracy"]
 
     print(f"\n{'='*60}")
@@ -291,6 +413,9 @@ def main(args):
         "bowman_acc": args.bowman_acc,
         "llama_acc": llama_acc,
         "full_results": {k: float(v) for k, v in results.items()},
+        "mlp_activations_path": str(activations_path),
+        "llama_compositional_explanations_path": str(explanations_path),
+        "n_explained_neurons": len(explanation_records),
     }
     results_path = Path(args.output_dir) / "eval_results.json"
     with open(results_path, "w") as f:

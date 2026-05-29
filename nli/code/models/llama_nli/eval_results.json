@@ -1,0 +1,21 @@
+{
+  "model": "meta-llama/Llama-3.2-1B",
+  "lora_r": 16,
+  "epochs": 1,
+  "train_samples": 10000,
+  "bowman_acc": 0.775,
+  "llama_acc": 0.8224954277585856,
+  "full_results": {
+    "eval_loss": 0.4758577048778534,
+    "eval_accuracy": 0.8224954277585856,
+    "eval_entailment_f1": 0.8568443051201672,
+    "eval_neutral_f1": 0.7510509107893508,
+    "eval_contradiction_f1": 0.8573605608046327,
+    "eval_runtime": 1475.0936,
+    "eval_samples_per_second": 6.672,
+    "eval_steps_per_second": 0.418
+  },
+  "mlp_activations_path": "models/llama_nli/mlp_activations.pt",
+  "llama_compositional_explanations_path": "models/llama_nli/llama_compositional_explanations.json",
+  "n_explained_neurons": 20
+}
